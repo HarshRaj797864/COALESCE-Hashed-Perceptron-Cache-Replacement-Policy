@@ -1,3 +1,4 @@
+// SRRIP with the published insertion (RRPV 2 on a fill; upstream's srrip inserts at 3).
 #include "srrip_pub.h"
 
 #include <algorithm>
@@ -19,23 +20,19 @@ srrip_pub::srrip_pub(champsim::modules::cache_module* cache, long sets_, long wa
   std::generate_n(std::back_inserter(sets), sets_, [ways = ways_] { return srrip_pub_set_helper{ways}; });
 }
 
-// find replacement victim (as upstream)
 long srrip_pub::find_victim(uint32_t triggering_cpu, uint64_t instr_id, long set, const champsim::cache_block* current_set, champsim::address ip,
                             champsim::address full_addr, access_type type)
 {
   return sets.at(static_cast<std::size_t>(set)).victim();
 }
 
-// called on every cache hit and cache miss (as upstream)
 void srrip_pub::update_replacement_state(uint32_t triggering_cpu, long set, long way, champsim::address full_addr, champsim::address ip,
                                          champsim::address victim_addr, access_type type, bool hit)
 {
-  // On a miss, way is past-the-end and not valid for indexing
   if (hit)
     sets.at(static_cast<std::size_t>(set)).update(way, hit);
 }
 
-// The one change from upstream: the published insertion, RRPV maxRRPV - 1
 void srrip_pub::replacement_cache_fill(uint32_t triggering_cpu, long set, long way, champsim::address full_addr, champsim::address ip,
                                        champsim::address victim_addr, access_type type)
 {
@@ -54,13 +51,10 @@ auto srrip_pub_set_helper::get_rrpv(long way) -> rrpv_type& { return rrpv_values
 
 long srrip_pub_set_helper::victim()
 {
-  // Find the maximum RRPV
   auto victim = std::max_element(std::begin(rrpv_values), std::end(rrpv_values));
 
-  // If the maximum element has RRPV less than the maximum, increment everything to the maximum
   std::transform(std::cbegin(rrpv_values), std::cend(rrpv_values), std::begin(rrpv_values), [diff = maxRRPV - *victim](auto x) { return x + diff; });
 
-  // Return the way index
   return std::distance(std::begin(rrpv_values), victim);
 }
 

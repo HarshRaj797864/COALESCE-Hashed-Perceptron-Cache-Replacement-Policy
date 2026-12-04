@@ -1,26 +1,5 @@
 #!/usr/bin/env bash
-# Guards against the build compiling against someone else's headers.
-#
-# `simulator/absolute.options` supplies the -I path for every compilation unit.
-# It is generated once and then NEVER regenerated -- config.sh writes
-# _configuration.mk and the module lists on every run, but leaves this file
-# alone. So a stale copy silently governs the build forever.
-#
-# That is exactly what happened here. The file was dated 2025-12-30 and pointed
-# at a sibling ChampSim checkout:
-#
-#   -I/home/rajharsh/programming-playground/repos/ChampSim/inc ...
-#
-# For nine months every local build took its headers from that other tree, so
-# edits to simulator/inc/ were silently ignored. simulator/inc/block.h had
-# carried `uint16_t sharer_mask` (16-core support) while the sibling still said
-# `uint8_t`, and the build used the uint8_t one -- cores 8-15 were invisible to
-# the sharer mask on any local build. CLAUDE.md documented this as a "CRITICAL
-# BUILD GOTCHA" to be worked around by mirroring headers by hand, when the
-# actual fix was one stale file.
-#
-# Regenerate it with:
-#   cd simulator && printf -- "-I%s/inc -isystem %s/vcpkg_installed/x64-linux/include\n" "$PWD" "$PWD" > absolute.options
+# Fails if simulator/absolute.options points outside this tree (headers taken from another checkout).
 set -uo pipefail
 
 sim_dir="$(cd "$(dirname "$0")/../../simulator" && pwd)"

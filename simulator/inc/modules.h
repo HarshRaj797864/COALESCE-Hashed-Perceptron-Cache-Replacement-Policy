@@ -645,15 +645,6 @@ struct cache_module : public module_base<cache_module, environment_module>, publ
   /** Return the number of offset bits (log2 of block size). */
   virtual champsim::data::bits get_offset_bits() const = 0;
 
-  /**
-   * Read a block's metadata by set and way.
-   *
-   * COALESCE addition. find_victim already receives the whole set, but
-   * update_replacement_state does not, and a coherence-aware policy needs the
-   * hit line's MESI state and sharer mask to train on. Returns nullptr if the
-   * indices are out of range -- notably `way == num_ways()`, which is what the
-   * dispatch passes on a miss.
-   */
   virtual const champsim::cache_block* get_block(long set, long way) const = 0;
 };
 

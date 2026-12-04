@@ -20,23 +20,19 @@ The provided makefile will generate `obj-intel64/champsim_tracer.so`.
     make
     $PIN_ROOT/pin -t obj-intel64/champsim_tracer.so -- <your program here>
 
-The tracer has three options you can set:
+The tracer writes one trace per thread (`<o>0.champsimtrace`, `<o>1.champsimtrace`, ...). Its options:
 ```
--o
-Specify the output file for your trace.
-The default is default_trace.champsim
-
--s <number>
-Specify the number of instructions to skip in the program before tracing begins.
-The default value is 0.
-
--t <number>
-The number of instructions to trace, after -s instructions have been skipped.
-The default value is 1,000,000.
+-o <name>            base name of the output files (default champsim.trace)
+-skip_instr <n>      instructions to skip in each thread before tracing (default 0)
+-max_instr <n>       instructions to trace in each thread (default 1,000,000; 0 = until the thread ends)
+-sync 1              write synchronisation records (pthread mutexes, condition variables, barriers,
+                     thread creation), which ChampSim needs to replay the threads in step (default 0)
+-cpuid <file>        answer CPUID from this file, so the program sees another CPU (e.g. gem5's)
+-start0 broadcast    start thread 0's trace at its first pthread_cond_broadcast
 ```
-For example, you could trace 200,000 instructions of the program ls, after skipping the first 100,000 instructions, with this command:
+For example, to trace a 4-thread program with synchronisation records, 200 million instructions a thread:
 
-    pin -t obj/champsim_tracer.so -o traces/ls_trace.champsim -s 100000 -t 200000 -- ls
+    pin -t obj-intel64/champsim_tracer.so -o raw -sync 1 -max_instr 200000000 -- ./program -p4
 
 Traces created with the champsim_tracer.so are approximately 64 bytes per instruction, but they generally compress down to less than a byte per instruction using xz compression.
 

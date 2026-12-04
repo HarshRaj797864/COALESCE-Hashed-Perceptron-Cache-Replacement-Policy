@@ -1,3 +1,4 @@
+// Synchronised replay: a core waits at a sync record until the release it depends on has retired.
 #include "sync_replay.h"
 
 #include <algorithm>
@@ -12,28 +13,23 @@
 namespace
 {
 struct mutex_state {
-  int holder = -1;             // the core holding it, or -1
-  std::deque<unsigned> queue;  // cores waiting for it, first come first served
+  int holder = -1;
+  std::deque<unsigned> queue;
 };
 
 struct state {
   bool active = false;
-  std::map<uint64_t, uint64_t> released_upto; // tid -> highest seq released (a base sets first seq - 1)
+  std::map<uint64_t, uint64_t> released_upto;
   std::vector<uint64_t> acquires, releases, stall_total, stall_period;
-  // mutex order (sync_mutex_design_2026-10-19.md)
   bool timing = true;
   std::set<uint64_t> mutexes_seen;
   std::map<uint64_t, mutex_state> mutexes;
   std::vector<uint64_t> mutex_acquires, mutex_stall;
   uint64_t ordered_acquires = 0, unheld_releases = 0;
-  // acquires that waited for their mutex (lock_wait_design_2026-11-06.md), records only:
-  // [0] warm-up, [1] measured; contended = another core held it or was ahead in its queue
-  std::vector<uint8_t> wait_flags; // per core, the acquire at its dispatch head: 1 held a cycle, 2 another core involved
+  std::vector<uint8_t> wait_flags;
   std::vector<uint64_t> waited_contended[2], waited_own[2], mutex_stall_measured;
-  // F-C (lock_fix_design_2026-11-12.md): lock-word requests issued, [0] warm-up, [1] measured
   bool lock_word = false;
   std::vector<uint64_t> lock_word_requests[2];
-  // K2 step 3 (k2_sharing_gap_design_2026-11-17.md, amendment 2): the lead limit, a diagnostic
   uint64_t lead_delta = 0;
   std::vector<uint64_t> lead_pos, lead_last, lead_max, lead_cycles[2];
   std::vector<uint8_t> lead_wait, lead_done;
@@ -73,7 +69,7 @@ void grow_lead(unsigned cpu)
     s.lead_done.resize(cpu + 1);
   }
 }
-} // namespace
+}
 
 namespace champsim::sync
 {
@@ -93,7 +89,7 @@ bool released(uint64_t id)
   const auto& s = st();
   auto it = s.released_upto.find(id & 0xff);
   if (it == s.released_upto.end())
-    return true; // a thread no trace holds
+    return true;
   return (id >> 8) <= it->second;
 }
 
@@ -140,7 +136,7 @@ std::vector<std::function<bool()>>& l1d_checks()
   static std::vector<std::function<bool()>> v;
   return v;
 }
-} // namespace
+}
 
 void register_l1d_pending(unsigned cpu, std::function<bool()> has_pending_writes)
 {
@@ -157,7 +153,7 @@ bool l1d_pending_writes(unsigned cpu)
 void print_stats()
 {
   const auto& s = st();
-  if (s.lead_delta != 0) { // K2 step 3: printed only when on (traces without sync records too)
+  if (s.lead_delta != 0) {
     fmt::print("SYNC LEAD LIMIT: {} instructions\n", s.lead_delta);
     for (std::size_t cpu = 0; cpu < std::size(s.lead_pos); ++cpu)
       fmt::print("CPU {} LEAD HOLDS: cycles measured {} warmup {}; max lead {}\n", cpu, s.lead_cycles[1][cpu], s.lead_cycles[0][cpu], s.lead_max[cpu]);
@@ -176,7 +172,7 @@ void print_stats()
       fmt::print("CPU {} MUTEX WAITED ACQUIRES: measured contended {} own {} cycles {}; warmup contended {} own {}\n", cpu, s.waited_contended[1][cpu],
                  s.waited_own[1][cpu], s.mutex_stall_measured[cpu], s.waited_contended[0][cpu], s.waited_own[0][cpu]);
   }
-  if (s.lock_word) { // printed only when on, so a run with the setting absent prints exactly as before
+  if (s.lock_word) {
     fmt::print("SYNC LOCK WORD: request\n");
     for (std::size_t cpu = 0; cpu < std::size(s.lock_word_requests[0]); ++cpu)
       fmt::print("CPU {} LOCK-WORD REQUESTS: measured {} warmup {}\n", cpu, s.lock_word_requests[1][cpu], s.lock_word_requests[0][cpu]);
@@ -209,7 +205,7 @@ bool mutex_contended(unsigned cpu, uint64_t mutex)
     return false;
   const auto& mx = it->second;
   const auto me = std::find(std::begin(mx.queue), std::end(mx.queue), cpu);
-  return (mx.holder >= 0 && mx.holder != static_cast<int>(cpu)) || me != std::begin(mx.queue); // as note_mutex_wait's flag 2
+  return (mx.holder >= 0 && mx.holder != static_cast<int>(cpu)) || me != std::begin(mx.queue);
 }
 
 void set_lead_limit(uint64_t delta) { st().lead_delta = delta; }
@@ -241,7 +237,7 @@ void note_lead(unsigned cpu, bool waiting, bool held, bool measured)
   s.lead_wait[cpu] = waiting;
   if (held) {
     ++s.lead_cycles[measured ? 1 : 0][cpu];
-    ++s.stall_period[cpu]; // the livelock check only (not CYCLES HELD)
+    ++s.stall_period[cpu];
   }
   if (!waiting && !s.lead_done[cpu])
     s.lead_max[cpu] = std::max(s.lead_max[cpu], s.lead_last[cpu]);
@@ -267,7 +263,6 @@ bool mutex_ready(unsigned cpu, uint64_t mutex)
   auto& mx = st().mutexes[mutex];
   if (mx.holder < 0 && (std::empty(mx.queue) || mx.queue.front() == cpu))
     return true;
-  // held (by another core, or by this one with its release still in flight), or others are first
   if (std::find(std::begin(mx.queue), std::end(mx.queue), cpu) == std::end(mx.queue))
     mx.queue.push_back(cpu);
   return false;
@@ -291,7 +286,7 @@ void mutex_release(unsigned cpu, uint64_t mutex)
   auto& s = st();
   auto it = s.mutexes.find(mutex);
   if (it == std::end(s.mutexes) || it->second.holder != static_cast<int>(cpu)) {
-    ++s.unheld_releases; // only where a trace was cut or skipped while the mutex was held
+    ++s.unheld_releases;
     return;
   }
   it->second.holder = -1;
@@ -316,7 +311,7 @@ void note_mutex_wait(unsigned cpu, uint64_t mutex, bool measured)
   const auto& mx = it->second;
   const auto me = std::find(std::begin(mx.queue), std::end(mx.queue), cpu);
   if ((mx.holder >= 0 && mx.holder != static_cast<int>(cpu)) || me != std::begin(mx.queue))
-    s.wait_flags[cpu] |= 2; // held by another core, or another core is ahead of this one
+    s.wait_flags[cpu] |= 2;
 }
 
 void note_mutex_taken(unsigned cpu, bool measured)
@@ -347,4 +342,4 @@ void print_state()
   for (const auto& [tid, seq] : s.released_upto)
     fmt::print("SYNC STATE: thread {} released up to seq {}\n", tid, seq);
 }
-} // namespace champsim::sync
+}

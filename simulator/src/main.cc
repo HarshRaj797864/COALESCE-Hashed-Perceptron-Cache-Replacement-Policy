@@ -212,20 +212,12 @@ int main(int argc, char** argv) // NOLINT(bugprone-exception-escape)
 
   champsim::plain_printer{std::cout}.print(phase_stats);
 
-  // COALESCE: cross-CPU shared-page alias count. Zero unless vmem_shared_cpus
-  // is configured, so it doubles as the check that the shared-VMEM overlay
-  // actually engaged for this run.
   fmt::print("\nVMEM ALIASED FILLS (cross-CPU shared-page hits): {}\n", VirtualMemory::aliased_fills);
-  // COALESCE B3 v4: which private-cache coherence this run used (0, 1 or 2).
   fmt::print("PRIVATE-CACHE COHERENCE LEVEL: {}\n", champsim::coherence::private_coherence());
-  // Synchronised replay: printed only when the traces carried sync records.
   champsim::sync::print_stats();
-  // Matched B3 windows: printed only when COHERENCE_POSITION_BINS is set.
   champsim::coherence::print_position_bins();
-  // C0: printed only when set, so a run at 0 prints exactly what it did before.
   if (champsim::coherence::coherence_latency() > 0)
     fmt::print("COHERENCE INVALIDATION LATENCY (CYCLES): {}\n", champsim::coherence::coherence_latency());
-  // Part A: printed only when off, so a default run prints exactly what it did before.
   if (!champsim::coherence::rmw_as_rfo())
     fmt::print("RMW LOADS AS RFO: off\n");
 

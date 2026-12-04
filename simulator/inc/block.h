@@ -21,8 +21,6 @@
 
 #include "champsim.h"
 
-// COALESCE: declared outside the namespace so replacement policies can name it
-// without qualification.
 enum MESI_State { INVALID = 0, SHARED = 1, EXCLUSIVE = 2, MODIFIED = 3 };
 
 namespace champsim
@@ -38,14 +36,8 @@ struct cache_block {
 
   uint32_t pf_metadata = 0;
 
-  // -- COALESCE coherence extensions ----------------------------------------
-  // The allocating instruction's PC, carried on the block so a replacement
-  // policy can recover the context that brought a line in.
   uint64_t ip = 0;
 
-  // Coherence state and the set of cores currently holding this line.
-  // 16-bit: the scaling study goes to 16 cores, and `1u << cpu` for cpu >= 8
-  // truncates to zero in a uint8_t. See docs/policy_audit.md.
   MESI_State state = INVALID;
   uint16_t sharer_mask = 0;
 };

@@ -1,31 +1,13 @@
 #!/usr/bin/env bash
-# Guards against the defect documented in docs/PLAN.md section 0.
-#
-# ChampSim splits replacement notifications across two hooks. inc/cache.h:475
-# gates update_replacement_state on `hit || has_cache_fill`, and the forwarding
-# else-branch in impl_replacement_cache_fill routes through that same guard with
-# hit=false. Net effect: a replacement module that does NOT declare
-# replacement_cache_fill is never told about fills at all. It is notified only
-# on hits.
-#
-# Any policy that sets per-line state at insertion -- an RRPV, an Etr, a
-# predicted reuse distance -- is therefore silently crippled. That is what
-# happened to drrip, ship, hawkeye and mockingjay here, undetected for months,
-# because nothing checked and the simulator reports no error.
-#
-# This script fails the build if a module is unaccounted for. Run it after any
-# change under simulator/replacement/.
+# Fails if a replacement module lacks replacement_cache_fill (it would never be told about fills).
 set -uo pipefail
 
 cd "$(dirname "$0")/../../simulator/replacement" || exit 2
 
-# Policies that legitimately need no insertion hook, with the reason.
 declare -A EXEMPT=(
   [random]="stateless -- find_victim returns a random way, no per-line state"
 )
 
-# Known-outstanding, tracked in docs/PLAN.md. Remove entries as they are fixed;
-# the check tightens automatically. Empty is the goal state.
 declare -A TRACKED=()
 
 fail=0

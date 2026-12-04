@@ -101,10 +101,6 @@ auto CACHE::fill_block(fill_type fill, uint32_t metadata) -> BLOCK
   to_fill.data = fill.data_promise->data;
   to_fill.pf_metadata = metadata;
 
-  // COALESCE coherence extensions. A freshly filled line is owned solely by the
-  // core that requested it: MODIFIED if the fill was a writeback, EXCLUSIVE
-  // otherwise. The allocating PC is carried so a replacement policy can recover
-  // the context that brought the line in.
   to_fill.state = to_fill.dirty ? MODIFIED : EXCLUSIVE;
   to_fill.sharer_mask = static_cast<uint16_t>(1u << fill.cpu);
   to_fill.ip = fill.ip.to<uint64_t>();
@@ -130,9 +126,6 @@ bool CACHE::handle_fill(const fill_type& fill)
 {
   cpu = fill.cpu;
 
-  // B3 v4 (private_coherence 1 and 2): another core took this line while the
-  // fill was in flight. The waiting instruction completes -- it used the data
-  // once, as it would under a real protocol -- and no copy is left behind.
   if (dir_cpu >= 0 && champsim::coherence::private_coherence() >= 1
       && champsim::coherence::dir_is_stale(dir_line(fill.address), static_cast<unsigned>(dir_cpu))) {
     ++sim_stats.coherence_dir_stale_fills;
@@ -202,17 +195,14 @@ bool CACHE::handle_fill(const fill_type& fill)
       ++sim_stats.pf_useless;
     }
 
-    // B3 v2 sharer directory: the victim leaves this private cache, the fill
-    // enters it. Records only.
     if (dir_cpu >= 0) {
       if (way->valid)
         champsim::coherence::dir_evict(dir_line(way->address), static_cast<unsigned>(dir_cpu), static_cast<unsigned>(dir_level));
       champsim::coherence::dir_fill(dir_line(fill.address), static_cast<unsigned>(dir_cpu), static_cast<unsigned>(dir_level));
     }
-    // The LLC's residency, for the bounded view only (b3_bounded_design_2026-10-17.md).
     if (dir_is_llc) {
       if (way->valid)
-        champsim::coherence::dir_llc_evict(dir_line(way->address));
+        sim_stats.coherence_dir_g5i_gone_marks += champsim::coherence::dir_llc_evict(dir_line(way->address));
       champsim::coherence::dir_llc_fill(dir_line(fill.address));
     }
 
@@ -265,19 +255,16 @@ bool CACHE::try_hit(const tag_lookup_type& handle_pkt)
   if (hit) {
     sim_stats.hits.increment(std::pair{handle_pkt.type, handle_pkt.cpu});
 
-    // B3 v2: counted here and in handle_miss/handle_write, where a request is
-    // accepted -- never above this branch, which a miss retried for a full
-    // MSHR runs again.
     if (dir_is_llc)
       dir_on_llc_request(handle_pkt);
 
-    // B3 v4, private_coherence 2: a store or RFO that hits a private copy
-    // needs the line to itself. In the L1D that is a store (WRITE) or a
-    // read-modify-write's load (RFO); in the L2C, an RFO that missed the L1D.
-    // A WRITE reaching the L2C is a writeback, not a store.
     if (dir_cpu >= 0 && champsim::coherence::private_coherence() >= 2
         && (handle_pkt.type == access_type::RFO || (handle_pkt.type == access_type::WRITE && dir_level == 1)))
       dir_on_private_ownership_hit(handle_pkt);
+
+    if (dir_cpu >= 0 && champsim::coherence::inclusive_view() && handle_pkt.type != access_type::RFO && handle_pkt.type != access_type::WRITE
+        && champsim::coherence::dir_private_read_hit(dir_line(handle_pkt.address), static_cast<unsigned>(dir_cpu)))
+      ++sim_stats.coherence_dir_g5i_relistings;
 
     response_type response{handle_pkt.address, handle_pkt.v_address, way->data, metadata_thru, handle_pkt.instr_depend_on_me};
     for (auto* ret : handle_pkt.to_return) {
@@ -286,29 +273,6 @@ bool CACHE::try_hit(const tag_lookup_type& handle_pkt)
 
     way->dirty |= (handle_pkt.type == access_type::WRITE);
 
-    // COALESCE: dynamic coherence state on a hit.
-    //   Write hit -- the writer becomes sole owner. Bits cleared from the sharer
-    //   mask are counted as a synthetic invalidation broadcast. This is LLC
-    //   bookkeeping only: ChampSim models no inter-level coherence, so the
-    //   "invalidated" cores' L1/L2 tags still hold stale copies. See
-    //   coalesce_paper/COHERENCE_HOOK_AUDIT.md.
-    //   Read hit  -- the reader joins the sharer set, and the line becomes
-    //   SHARED once more than one core holds it.
-    //
-    //   Known simplification: a read hit on a MODIFIED line adds a sharer
-    //   without downgrading M->S as real MESI would. Measured at 0.3% of
-    //   MODIFIED observations, because the write-hit clearing keeps the state
-    //   transient. Recorded in docs/policy_audit.md, not corrected here.
-    // COALESCE: sharing-degree distribution, sampled at every hit BEFORE the
-    // mask is modified, so it records how widely shared a line was when it was
-    // accessed.
-    //
-    // coherence_sharer_hist has existed since the coherence hooks were written
-    // and was never incremented -- declared in cache_stats.h, copied into
-    // roi_stats, printed by plain_printer. It read as absent rather than zero
-    // because the printer skips the block when the total is 0, which is why it
-    // went unnoticed. docs/PLAN.md names sharing-degree distribution as one of
-    // the three metrics gem5 validation compares against, so it has to work.
     {
       const auto observed = static_cast<std::size_t>(__builtin_popcount(way->sharer_mask));
       const auto bound = std::size(sim_stats.coherence_sharer_hist) - 1;
@@ -324,8 +288,6 @@ bool CACHE::try_hit(const tag_lookup_type& handle_pkt)
       way->sharer_mask = static_cast<uint16_t>(1u << handle_pkt.cpu);
       way->state = MODIFIED;
     } else {
-      // Store-time counter (cache_stats.h): an RFO is a store that missed the
-      // private hierarchy. Read the mask BEFORE the storer is added to it.
       if (handle_pkt.type == access_type::RFO) {
         const auto rfo_other = static_cast<uint16_t>(way->sharer_mask & static_cast<uint16_t>(~(1u << handle_pkt.cpu)));
         if (rfo_other != 0) {
@@ -567,12 +529,6 @@ long CACHE::operate()
   progress += std::distance(last_not_missed, std::end(inflight_tag_check));
   inflight_tag_check.erase(last_not_missed, std::end(inflight_tag_check));
 
-  // C0 (bench/policy_sanity/c0_latency_design_2026-10-14.md): an ownership
-  // request that must take its line from other cores waits coherence_latency
-  // cycles for the invalidations, then has its tag check. It waits off the tag
-  // pipeline, as in a directory's transaction buffer, so the requests behind
-  // it go on. Off (0) by default; and never in warm-up, where ChampSim charges
-  // no latency at all.
   if (const auto lat = champsim::coherence::coherence_latency(); lat > 0) {
     auto back_begin = std::stable_partition(std::begin(coherence_wait), std::end(coherence_wait), [is_ready](const auto& x) { return !is_ready(x); });
     std::move(back_begin, std::end(coherence_wait), std::back_inserter(inflight_tag_check));
@@ -666,14 +622,13 @@ long CACHE::invalidate_entry(champsim::address inval_addr)
     if (dir_cpu >= 0 && inv_way->valid)
       champsim::coherence::dir_evict(dir_line(inv_way->address), static_cast<unsigned>(dir_cpu), static_cast<unsigned>(dir_level));
     if (dir_is_llc && inv_way->valid)
-      champsim::coherence::dir_llc_evict(dir_line(inv_way->address));
+      sim_stats.coherence_dir_g5i_gone_marks += champsim::coherence::dir_llc_evict(dir_line(inv_way->address));
     inv_way->valid = false;
   }
 
   return std::distance(begin, inv_way);
 }
 
-// B3 v2 sharer directory: one request reaching the LLC (counted once).
 void CACHE::dir_on_llc_request(const tag_lookup_type& pkt)
 {
   using champsim::coherence::dir_req;
@@ -681,7 +636,7 @@ void CACHE::dir_on_llc_request(const tag_lookup_type& pkt)
   const auto r = champsim::coherence::dir_llc_request(dir_line(pkt.address), pkt.cpu, kind);
   dir_log_event(kind == dir_req::store ? 'G' : (kind == dir_req::read ? 'L' : 'W'), pkt, r.protocol_others, r.presence_others, r.g5_others,
                 kind == dir_req::read ? (r.g5_excl_others ? 1 : 0) : -1);
-  if (kind == dir_req::read && r.g5_excl_others) { // C: load-side communication, records only
+  if (kind == dir_req::read && r.g5_excl_others) {
     if (pkt.type == access_type::LOAD)
       ++sim_stats.coherence_dir_load_g5_owner_events;
     else
@@ -698,20 +653,19 @@ void CACHE::dir_on_llc_request(const tag_lookup_type& pkt)
     sim_stats.coherence_dir_rfo_protocol_others += static_cast<uint64_t>(__builtin_popcount(r.protocol_others));
   }
   if (r.bounded_others != 0)
-    ++sim_stats.coherence_dir_rfo_bounded_events; // diagnosis: the bounded view
-  if (r.g5_others != 0) { // step 3: the gem5-rule view
+    ++sim_stats.coherence_dir_rfo_bounded_events;
+  if (r.g5_others != 0) {
     ++sim_stats.coherence_dir_rfo_g5_events;
     sim_stats.coherence_dir_rfo_g5_cores += static_cast<uint64_t>(__builtin_popcount(r.g5_others));
-    if (champsim::coherence::position_bins() != 0) // matched B3 windows: records only, off by default
+    if (champsim::coherence::position_bins() != 0)
       champsim::coherence::count_g5_rfo_at_position(static_cast<unsigned>(pkt.cpu));
+  }
+  if (r.g5i_others != 0) {
+    ++sim_stats.coherence_dir_rfo_g5i_events;
+    sim_stats.coherence_dir_rfo_g5i_cores += static_cast<uint64_t>(__builtin_popcount(r.g5i_others));
   }
 }
 
-// C0: would this request take its line from other cores? The same cases that
-// invalidate copies at level 2: a store miss (RFO) at the LLC, and a store or
-// RFO that hits a private copy (the upgrade, decided where it hits; a miss
-// goes on and is decided at the next level). Other holders by either view, as
-// the invalidation itself uses. Reads the directory, changes nothing.
 bool CACHE::dir_ownership_wait(const tag_lookup_type& pkt) const
 {
   using champsim::coherence::dir_peek;
@@ -732,7 +686,6 @@ bool CACHE::dir_ownership_wait(const tag_lookup_type& pkt) const
   return (r.protocol_others | r.presence_others) != 0;
 }
 
-// B3 v4, private_coherence 2: an ownership access that hit this private cache.
 void CACHE::dir_on_private_ownership_hit(const tag_lookup_type& pkt)
 {
   const auto r = champsim::coherence::dir_private_ownership_hit(dir_line(pkt.address), static_cast<unsigned>(dir_cpu));
@@ -745,18 +698,24 @@ void CACHE::dir_on_private_ownership_hit(const tag_lookup_type& pkt)
   if (r.presence_others != 0)
     ++sim_stats.coherence_dir_upgrade_presence_events;
   if (r.bounded_others != 0)
-    ++sim_stats.coherence_dir_upgrade_bounded_events; // diagnosis: the bounded view
-  if (r.g5_others != 0) { // step 3: the gem5-rule view
+    ++sim_stats.coherence_dir_upgrade_bounded_events;
+  if (r.g5_others != 0) {
     ++sim_stats.coherence_dir_upgrade_g5_events;
     sim_stats.coherence_dir_upgrade_g5_cores += static_cast<uint64_t>(__builtin_popcount(r.g5_others));
   }
-  if (r.g5_relisted) // amendment 2: a silent re-listing
+  if (r.g5_relisted)
     ++sim_stats.coherence_dir_upgrade_g5_silent;
+  if (r.g5i_others != 0) {
+    if (r.g5i_gone) {
+      ++sim_stats.coherence_dir_gone_store_g5i_events;
+      sim_stats.coherence_dir_gone_store_g5i_cores += static_cast<uint64_t>(__builtin_popcount(r.g5i_others));
+    } else {
+      ++sim_stats.coherence_dir_upgrade_g5i_events;
+      sim_stats.coherence_dir_upgrade_g5i_cores += static_cast<uint64_t>(__builtin_popcount(r.g5i_others));
+    }
+  }
 }
 
-// B3 v4: another core has taken this line (called through the directory).
-// Drop this private cache's copy. A dirty copy goes without a writeback: the
-// new owner holds the newer data.
 void CACHE::dir_invalidate_line(uint64_t line)
 {
   const champsim::address addr{line << champsim::to_underlying(OFFSET_BITS)};
@@ -771,13 +730,6 @@ void CACHE::dir_invalidate_line(uint64_t line)
   ++sim_stats.coherence_dir_copies_invalidated;
 }
 
-// One line of the diagnostic event log (sharer_directory.h); off unless asked
-// for. kind: L, G, W -- a load, RFO or writeback accepted at the LLC; U -- an
-// upgrade; S -- a stale fill dropped. (I, a private copy invalidated, is
-// written by dir_invalidate_line, before the G or U line that caused it.)
-//   kind cache cycle warmup cpu instr_id ip v_line line type protocol_others presence_others g5_others [g5_excl_others]
-// (g5_others, the gem5-rule view, since 2026-10-19: readers take 12 fields or more;
-//  g5_excl_others, 0 or 1, on L lines only since 2026-11-18, C: load_side_design_2026-11-18.md)
 template <typename T>
 void CACHE::dir_log_event(char kind, const T& pkt, uint32_t protocol_others, uint32_t presence_others, uint32_t g5_others, int g5_excl_others) const
 {
@@ -789,9 +741,6 @@ void CACHE::dir_log_event(char kind, const T& pkt, uint32_t protocol_others, uin
              protocol_others, presence_others, g5_others, g5_excl_others < 0 ? std::string{} : (g5_excl_others ? std::string{" 1"} : std::string{" 0"}));
 }
 
-// Synchronised replay (sync_replay.h): does a store from this L1D's core
-// still wait anywhere here -- in the channel from the core, the tag pipeline,
-// translation, a C0 wait, or a miss in flight?
 bool CACHE::has_pending_writes() const
 {
   auto is_write = [](const auto& x) { return x.type == access_type::WRITE; };
@@ -804,10 +753,6 @@ bool CACHE::has_pending_writes() const
          || std::any_of(std::begin(MSHR), std::end(MSHR), is_write) || std::any_of(std::begin(inflight_fills), std::end(inflight_fills), is_write);
 }
 
-// B3 v2 self-check, at the end of each phase. A private cache's valid blocks
-// must be exactly the lines the directory marks present for it: every block
-// marked, and no more marks than blocks. Written to both stats blocks, since
-// the printer shows both and extraction reads the first.
 void CACHE::dir_selfcheck()
 {
   if (dir_is_llc) {
@@ -819,6 +764,10 @@ void CACHE::dir_selfcheck()
         = champsim::coherence::dir_count_view_order_by_silent_relisting();
     sim_stats.coherence_dir_view_order_unexplained = roi_stats.coherence_dir_view_order_unexplained
         = sim_stats.coherence_dir_view_order_violations - sim_stats.coherence_dir_view_order_by_silent;
+    if (champsim::coherence::inclusive_view()) {
+      sim_stats.coherence_dir_g5i_gone_without_copy = roi_stats.coherence_dir_g5i_gone_without_copy = champsim::coherence::dir_count_gone_without_copy();
+      sim_stats.coherence_dir_g5i_outside_g5 = roi_stats.coherence_dir_g5i_outside_g5 = champsim::coherence::dir_count_g5i_outside_g5();
+    }
   }
   if (dir_cpu < 0)
     return;
@@ -831,8 +780,6 @@ void CACHE::dir_selfcheck()
       ++unmarked;
   }
   const uint64_t marked = champsim::coherence::dir_count_present(static_cast<unsigned>(dir_cpu), static_cast<unsigned>(dir_level));
-  // marked blocks vs marks: more marks = a stale mark; more marked blocks than
-  // marks = the same line held twice in this cache. Either is a mismatch.
   const uint64_t marked_blocks = valid - unmarked;
   const uint64_t skew = marked > marked_blocks ? marked - marked_blocks : marked_blocks - marked;
   sim_stats.coherence_dir_selfcheck_mismatches = roi_stats.coherence_dir_selfcheck_mismatches = unmarked + skew;
@@ -1190,6 +1137,14 @@ void CACHE::end_phase(unsigned finished_cpu)
   roi_stats.coherence_dir_load_g5_owner_events = sim_stats.coherence_dir_load_g5_owner_events;
   roi_stats.coherence_dir_otherread_g5_owner_events = sim_stats.coherence_dir_otherread_g5_owner_events;
   roi_stats.coherence_dir_stale_fills = sim_stats.coherence_dir_stale_fills;
+  roi_stats.coherence_dir_rfo_g5i_events = sim_stats.coherence_dir_rfo_g5i_events;
+  roi_stats.coherence_dir_rfo_g5i_cores = sim_stats.coherence_dir_rfo_g5i_cores;
+  roi_stats.coherence_dir_gone_store_g5i_events = sim_stats.coherence_dir_gone_store_g5i_events;
+  roi_stats.coherence_dir_gone_store_g5i_cores = sim_stats.coherence_dir_gone_store_g5i_cores;
+  roi_stats.coherence_dir_upgrade_g5i_events = sim_stats.coherence_dir_upgrade_g5i_events;
+  roi_stats.coherence_dir_upgrade_g5i_cores = sim_stats.coherence_dir_upgrade_g5i_cores;
+  roi_stats.coherence_dir_g5i_relistings = sim_stats.coherence_dir_g5i_relistings;
+  roi_stats.coherence_dir_g5i_gone_marks = sim_stats.coherence_dir_g5i_gone_marks;
   dir_selfcheck();
   std::copy(std::begin(sim_stats.coherence_sharer_hist), std::end(sim_stats.coherence_sharer_hist), std::begin(roi_stats.coherence_sharer_hist));
 

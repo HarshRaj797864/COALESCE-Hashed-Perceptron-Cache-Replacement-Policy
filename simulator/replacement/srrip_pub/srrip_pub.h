@@ -1,12 +1,6 @@
+// SRRIP with the published insertion (RRPV 2 on a fill; upstream's srrip inserts at 3).
 #ifndef REPLACEMENT_SRRIP_PUB_H
 #define REPLACEMENT_SRRIP_PUB_H
-
-// SRRIP with the published insertion (bench/policy_sanity/srrip_pub_design_2026-11-18.md):
-// upstream's replacement/srrip, unchanged but for replacement_cache_fill, which
-// inserts at RRPV maxRRPV - 1 = 2 (Jaleel et al., ISCA 2010, SRRIP-HP, M = 2).
-// Upstream's fill hook is empty, so its filled lines keep the victim's RRPV, 3
-// (srrip_insertion_diagnosis_2026-11-11.md). Renamed types: every module links
-// into one binary.
 
 #include <cstdint>
 #include <vector>
@@ -30,8 +24,8 @@ struct srrip_pub_set_helper {
 struct srrip_pub : public champsim::modules::replacement {
 
   std::vector<srrip_pub_set_helper> sets;
-  uint64_t fills = 0;        // QS1: fills seen by the hook
-  uint64_t fills_at_2 = 0;   // ... and those left at RRPV maxRRPV - 1
+  uint64_t fills = 0;
+  uint64_t fills_at_2 = 0;
 
   explicit srrip_pub(champsim::modules::ModuleBuilder builder);
   srrip_pub(champsim::modules::cache_module* cache, long sets_, long ways_);

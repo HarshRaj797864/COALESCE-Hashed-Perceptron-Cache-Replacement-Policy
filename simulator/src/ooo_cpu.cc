@@ -35,7 +35,7 @@
 long O3_CPU::operate()
 {
   long progress{0};
-  if (champsim::coherence::position_bins() != 0) // matched B3 windows: records only, off by default
+  if (champsim::coherence::position_bins() != 0)
     champsim::coherence::note_position(static_cast<unsigned>(cpu), static_cast<uint64_t>(num_retired));
   progress += retire_rob();                    // retire
   progress += complete_inflight_instruction(); // finalize execution
@@ -73,7 +73,7 @@ void O3_CPU::begin_phase()
   stats.begin_instrs = num_retired;
   stats.begin_cycles = begin_phase_time.time_since_epoch() / clock_period;
   sim_stats = stats;
-  if (champsim::coherence::position_bins() != 0) // matched B3 windows: the measured span's start
+  if (champsim::coherence::position_bins() != 0)
     champsim::coherence::note_phase_position(static_cast<unsigned>(cpu), warmup, true, static_cast<uint64_t>(num_retired));
 }
 
@@ -82,7 +82,7 @@ void O3_CPU::end_phase(unsigned finished_cpu)
   // Record where the phase ended (overwrite if this is later)
   sim_stats.end_instrs = num_retired;
   sim_stats.end_cycles = current_time.time_since_epoch() / clock_period;
-  if (champsim::coherence::position_bins() != 0) // matched B3 windows: the span's end, overwritten as end_instrs is
+  if (champsim::coherence::position_bins() != 0)
     champsim::coherence::note_phase_position(static_cast<unsigned>(cpu), warmup, false, static_cast<uint64_t>(num_retired));
 
   if (finished_cpu == this->cpu) {
@@ -400,10 +400,6 @@ long O3_CPU::dispatch_instruction()
 {
   champsim::bandwidth available_dispatch_bandwidth{DISPATCH_WIDTH};
 
-  // Synchronised replay (sync_replay.h): an instruction that waits for a
-  // release no core has retired yet is not dispatched, and nothing behind it.
-  // Under timing mutex order a mutex acquire instead waits for its mutex
-  // (keeping its recorded wait only if flagged ordered); see sync_replay.h.
   const bool mutex_timing = champsim::sync::mutex_timing();
   enum class sync_hold { none, recorded, mutex };
   auto sync_check = [this, mutex_timing](const ooo_model_instr& x) {
@@ -415,7 +411,6 @@ long O3_CPU::dispatch_instruction()
     return sync_hold::none;
   };
   auto sync_ready = [&sync_check](const ooo_model_instr& x) { return sync_check(x) == sync_hold::none; };
-  // K2 step 3 (sync_replay.h): a diagnostic lead limit; off (0) by default, then never consulted
   const bool lead_on = champsim::sync::lead_limit() != 0;
   const bool lead_hold = lead_on && champsim::sync::lead_check(static_cast<unsigned>(cpu), static_cast<uint64_t>(num_retired));
 
@@ -434,7 +429,7 @@ long O3_CPU::dispatch_instruction()
           champsim::sync::mutex_take(static_cast<unsigned>(cpu), x.sync_mutex, x.sync_ordered);
           champsim::sync::note_mutex_taken(static_cast<unsigned>(cpu), !warmup);
         }
-        lock_word_asked = false; // the next acquire may ask again (F-C)
+        lock_word_asked = false;
       }
     }
     ROB.push_back(std::move(DISPATCH_BUFFER.front()));
@@ -451,9 +446,6 @@ long O3_CPU::dispatch_instruction()
         const auto& x = DISPATCH_BUFFER.front();
         champsim::sync::note_mutex_stall(static_cast<unsigned>(cpu));
         champsim::sync::note_mutex_wait(static_cast<unsigned>(cpu), x.sync_mutex, !warmup);
-        // F-C (lock_fix_design_2026-11-12.md): on the first contended cycle of this hold, one
-        // ownership request for the mutex's word, as a native waiter's failed lock cmpxchg.
-        // Not an instruction: nothing enters the ROB; retried while the L1D's queue is full.
         if (champsim::sync::lock_word_request() && !lock_word_asked && champsim::sync::mutex_contended(static_cast<unsigned>(cpu), x.sync_mutex)) {
           CacheBus::request_type packet;
           packet.v_address = champsim::address{x.sync_mutex};
@@ -567,15 +559,6 @@ void O3_CPU::do_memory_scheduling(ooo_model_instr& instr)
     assert(q_entry != std::end(LQ));
     q_entry->emplace(smem, instr.instr_id, instr.ip, instr.asid); // add it to the load queue
 
-    // A read-modify-write -- the instruction also stores to this address --
-    // must own the line before it writes, so its load is issued as an RFO
-    // (B3 v3 step 1, bench/policy_sanity/b3v3_rmw_design_2026-10-07.md).
-    // canneal reads shared state with lock cmpxchg, which gem5's Ruby issues
-    // as a store request; issued as a LOAD, its write half hit privately and
-    // the shared cache never saw an ownership request
-    // (b3v2_canneal_barnes_2026-10-07.md). The trace has no lock prefix, so
-    // unlocked RMWs are treated the same: they too need ownership before the
-    // write completes. Setting rmw_as_rfo false (Part A) turns this off.
     const bool is_rmw = champsim::coherence::rmw_as_rfo() && std::find(std::begin(instr.destination_memory), std::end(instr.destination_memory), smem) != std::end(instr.destination_memory);
     (*q_entry)->rmw = is_rmw;
 
@@ -584,9 +567,6 @@ void O3_CPU::do_memory_scheduling(ooo_model_instr& instr)
       return lhs.virtual_address != smem || (rhs.virtual_address == smem && LSQ_ENTRY::program_order(lhs, rhs));
     });
     if (sq_it != std::end(SQ) && sq_it->virtual_address == smem) {
-      // Either way below, this load is satisfied by the store and is never
-      // issued to L1D. Counted for RMWs so that issued + forwarded can be
-      // checked against the trace.
       if (is_rmw) {
         ++sim_stats.rmw_loads_forwarded;
       }
@@ -781,9 +761,6 @@ long O3_CPU::handle_memory_return()
 
 long O3_CPU::retire_rob()
 {
-  // Synchronised replay: a release is a fence. It retires only when every
-  // older store of this core has left the store queue and been performed in
-  // the L1D (sync_replay.h).
   auto fence_clear = [this](const ooo_model_instr& x) {
     if (x.sync_release == 0)
       return true;
@@ -811,7 +788,6 @@ long O3_CPU::retire_rob()
   uint64_t cycles = current_time.time_since_epoch() / clock_period;
   handle_event<Event::RETIRE>(cpu, retire_begin, retire_end, cycles);
 
-  // Synchronised replay: a release is announced when it retires.
   for (auto rob_it = retire_begin; rob_it != retire_end; ++rob_it) {
     if (rob_it->sync_release != 0) {
       champsim::sync::release(static_cast<unsigned>(cpu), rob_it->sync_release);
@@ -953,9 +929,6 @@ bool CacheBus::issue_read(request_type data_packet)
   return lower_level->add_rq(data_packet);
 }
 
-// A read for ownership: a read that also claims the line (B3 v3 step 1).
-// Every cache handles an RFO as a LOAD, except that the directory and the
-// store-time counters treat it as a store.
 bool CacheBus::issue_rfo(request_type data_packet)
 {
   data_packet.address = data_packet.v_address;

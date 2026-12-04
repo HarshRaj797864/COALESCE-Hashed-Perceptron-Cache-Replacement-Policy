@@ -655,24 +655,11 @@ champsim::legacy_environment::legacy_environment(champsim::modules::ModuleBuilde
     DRAM = module_base<memory_controller_module, environment_module>::create_instance(dram_builder, this);
   }
 
-  // COALESCE B3 v4: private-cache coherence (sharer_directory.h). Absent or 0
-  // is the simulator as it was.
   champsim::coherence::set_private_coherence(config.value("private_coherence", 0u));
-  // C0: the invalidation latency, in cycles (needs level 2). Absent or 0 is
-  // the simulator as it was.
   champsim::coherence::set_coherence_latency(config.value("coherence_latency", 0u));
-  // Synchronised replay: who takes a mutex next, the simulated timing (the
-  // default) or the traced run's order (sync_mutex_design_2026-10-19.md). It
-  // matters only for traces whose mutex records carry addresses.
   champsim::sync::set_mutex_order(config.value("sync_mutex_order", std::string{"timing"}));
-  // F-C (lock_fix_design_2026-11-12.md): a contended waiter's lock-word request. Absent or
-  // "none" is the simulator as it was.
   champsim::sync::set_lock_word(config.value("sync_lock_word", std::string{"none"}));
-  // K2 step 3 (k2_sharing_gap_design_2026-11-17.md, amendment 2): a diagnostic lead limit.
-  // Absent or 0 is the simulator as it was.
   champsim::sync::set_lead_limit(config.value("sync_lead_limit", uint64_t{0}));
-  // Part A: a read-modify-write's load as an RFO (B3 v3 step 1). Absent or true
-  // is the simulator as it was; false issues it as a load, as upstream does.
   champsim::coherence::set_rmw_as_rfo(config.value("rmw_as_rfo", true));
 
   // ====== Build vmem ======
@@ -697,9 +684,6 @@ champsim::legacy_environment::legacy_environment(champsim::modules::ModuleBuilde
     vmem_builder.add_parameter("randomization_seed",
                                no_shuffle ? std::optional<uint64_t>{} : std::optional<uint64_t>{static_cast<uint64_t>(randomization_int)});
 
-    // COALESCE: cores listed here share one address space, so identical virtual
-    // addresses alias onto the same physical page and the LLC sees genuine
-    // cross-core sharing. Absent or empty reproduces stock ChampSim exactly.
     std::vector<uint32_t> shared_cpus;
     if (vmem_json.contains("vmem_shared_cpus")) {
       for (const auto& v : vmem_json["vmem_shared_cpus"]) {

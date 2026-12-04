@@ -1,22 +1,5 @@
 #!/usr/bin/env bash
-# Guards against the defect fixed in 8a0bf0a (replacement/random).
-#
-# CACHE::impl_find_victim and impl_update_replacement_state pick a module's
-# method by SFINAE over a fixed list of accepted signatures (inc/cache.h). If a
-# module's signature matches none of them, `has_find_victim` is simply false,
-# the dispatch falls through to `return return_type{}`, and the policy silently
-# becomes "always evict way 0". No warning, no error, no crash -- it compiles,
-# links, runs, and produces plausible numbers.
-#
-# random::find_victim took `const CACHE::BLOCK*, uint64_t ip, uint64_t
-# full_addr, access_type type`. The raw-integer overload needs
-# std::underlying_type_t<access_type>, which a scoped enum will not bind, so it
-# matched nothing and "random replacement" was always-way-0 for the life of the
-# project.
-#
-# The accepted find_victim forms all pair their address type with a matching
-# access_type form. Mixing them -- raw integer addresses with the scoped enum --
-# is the trap, so that is what this checks.
+# Fails if a replacement module's find_victim or update_replacement_state matches no accepted signature (it would be skipped silently).
 set -uo pipefail
 
 cd "$(dirname "$0")/../../simulator/replacement" || exit 2
@@ -26,19 +9,6 @@ for d in */; do
   p="${d%/}"
   [[ -f "$p/$p.h" ]] || continue
 
-  # Pull the find_victim declaration whatever its RETURN TYPE, joined onto one
-  # line.
-  #
-  # This used to grep for the literal "long find_victim". A declaration
-  # returning anything else produced an empty $sig, which took a `skip` branch
-  # and continued WITHOUT failing -- so `uint32_t find_victim(...)` with raw
-  # addresses, which is the `random` defect this guard was written for,
-  # reported "declares no find_victim" and the script exited 0. Verified
-  # 2026-09-23 by injecting exactly that signature: the guard passed it.
-  #
-  # The return type is not cosmetic. develop makes find_victim pure virtual
-  # with a `long` return, so a different one does not override it and the
-  # dispatch never reaches the module.
   sig=$(grep -A3 -E '\bfind_victim[[:space:]]*\(' "$p/$p.h" 2>/dev/null | tr '\n' ' ' | tr -s ' ')
   if [[ -z "$sig" ]]; then
     if grep -qE '\bfind_victim[[:space:]]*\(' "$p/$p.cc" 2>/dev/null; then
@@ -70,8 +40,6 @@ for d in */; do
     printf '        the pure virtual and is never dispatched.\n'
     fail=1
   else
-    # Previously a pass-through "check by hand", which exits 0 and is therefore
-    # indistinguishable from ok in any script that consumes this one.
     printf '  \033[31mFAIL\033[0m  %s  -- unrecognised signature. Verify against inc/cache.h; if it is\n' "$p"
     printf '        legitimate, add it here explicitly rather than letting it pass.\n'
     fail=1

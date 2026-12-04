@@ -42,29 +42,15 @@ private:
   std::optional<uint64_t> randomization_seed;
   champsim::modules::memory_controller_module* dram;
 
-  // -- COALESCE shared-VMEM overlay ------------------------------------------
-  // Effective ASID per core for the va_to_pa key. By default a core's ASID is
-  // its own index, giving each core a private physical address space -- stock
-  // ChampSim. Cores registered via set_shared_cpus() are remapped to
-  // SHARED_ASID, so identical virtual addresses from any of them alias onto the
-  // same physical page and the LLC observes genuine cross-core sharing.
   std::map<uint32_t, uint32_t> cpu_to_shared_asid;
 
-  // First core to map each shared vpage, for cross-core alias accounting.
   std::map<champsim::page_number, uint32_t> shared_first_allocator;
 
 public:
-  // Sentinel ASID meaning "this core shares translations".
   static constexpr uint32_t SHARED_ASID = std::numeric_limits<uint32_t>::max();
 
-  // Count of cross-core alias events: incremented in va_to_pa when a shared
-  // vpage is requested by a core other than the one that first mapped it.
-  // Static so end-of-simulation reporting needs no accessor plumbing.
   static inline std::uint64_t aliased_fills = 0;
 
-  // Enable cross-core page aliasing for the listed cores. Additive and
-  // idempotent; cores not listed stay isolated. An empty list is a no-op, which
-  // reproduces stock ChampSim exactly.
   void set_shared_cpus(const std::vector<uint32_t>& shared_cpu_ids);
 
 public:

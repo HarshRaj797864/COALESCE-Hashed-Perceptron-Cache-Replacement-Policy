@@ -25,7 +25,7 @@
 #include <fmt/ostream.h>
 
 #include "stats_printer.h"
-#include "sharer_directory.h" // C0: the latency, to print its counter only when set
+#include "sharer_directory.h"
 
 namespace
 {
@@ -127,8 +127,6 @@ std::vector<std::string> champsim::plain_printer::format(champsim::modules::cach
         fmt::format("cpu{}->{} AVERAGE MISS LATENCY: {} cycles", cpu, stats.name, ::print_ratio(stats.total_miss_latency_cycles, total_downstream_demands)));
   }
 
-  // COALESCE coherence statistics. Cache-wide rather than per-CPU, so printed
-  // once after the per-CPU loop.
   lines.push_back(fmt::format("{} COHERENCE INVALIDATIONS: {:10}", stats.name, stats.coherence_invalidations));
   lines.push_back(fmt::format("{} COHERENCE WRITE-HIT OTHER-SHARER EVENTS: {:10}", stats.name, stats.coherence_write_hit_other_sharer_events));
   lines.push_back(fmt::format("{} COHERENCE RFO-HIT OTHER-SHARER EVENTS: {:10}", stats.name, stats.coherence_rfo_hit_other_sharer_events));
@@ -159,6 +157,18 @@ std::vector<std::string> champsim::plain_printer::format(champsim::modules::cach
   lines.push_back(fmt::format("{} COHERENCE DIR VIEW-ORDER VIOLATIONS UNEXPLAINED: {:10}", stats.name, stats.coherence_dir_view_order_unexplained));
   lines.push_back(fmt::format("{} COHERENCE DIR LOAD GEM5-RULE OWNER EVENTS: {:10}", stats.name, stats.coherence_dir_load_g5_owner_events));
   lines.push_back(fmt::format("{} COHERENCE DIR OTHER-READ GEM5-RULE OWNER EVENTS: {:10}", stats.name, stats.coherence_dir_otherread_g5_owner_events));
+  if (champsim::coherence::inclusive_view()) {
+    lines.push_back(fmt::format("{} COHERENCE DIR RFO GEM5-INCLUSIVE EVENTS: {:10}", stats.name, stats.coherence_dir_rfo_g5i_events));
+    lines.push_back(fmt::format("{} COHERENCE DIR RFO GEM5-INCLUSIVE CORES: {:10}", stats.name, stats.coherence_dir_rfo_g5i_cores));
+    lines.push_back(fmt::format("{} COHERENCE DIR GONE-STORE GEM5-INCLUSIVE EVENTS: {:10}", stats.name, stats.coherence_dir_gone_store_g5i_events));
+    lines.push_back(fmt::format("{} COHERENCE DIR GONE-STORE GEM5-INCLUSIVE CORES: {:10}", stats.name, stats.coherence_dir_gone_store_g5i_cores));
+    lines.push_back(fmt::format("{} COHERENCE DIR UPGRADE GEM5-INCLUSIVE EVENTS: {:10}", stats.name, stats.coherence_dir_upgrade_g5i_events));
+    lines.push_back(fmt::format("{} COHERENCE DIR UPGRADE GEM5-INCLUSIVE CORES: {:10}", stats.name, stats.coherence_dir_upgrade_g5i_cores));
+    lines.push_back(fmt::format("{} COHERENCE DIR GEM5-INCLUSIVE GONE RE-LISTINGS: {:10}", stats.name, stats.coherence_dir_g5i_relistings));
+    lines.push_back(fmt::format("{} COHERENCE DIR GEM5-INCLUSIVE GONE MARKS: {:10}", stats.name, stats.coherence_dir_g5i_gone_marks));
+    lines.push_back(fmt::format("{} COHERENCE DIR GEM5-INCLUSIVE GONE WITHOUT COPY: {:10}", stats.name, stats.coherence_dir_g5i_gone_without_copy));
+    lines.push_back(fmt::format("{} COHERENCE DIR GEM5-INCLUSIVE LINES OUTSIDE GEM5-RULE: {:10}", stats.name, stats.coherence_dir_g5i_outside_g5));
+  }
 
   uint64_t hist_total = 0;
   for (auto v : stats.coherence_sharer_hist) {

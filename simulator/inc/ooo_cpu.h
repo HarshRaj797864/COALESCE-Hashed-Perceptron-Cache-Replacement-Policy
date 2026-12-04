@@ -70,8 +70,6 @@ struct LSQ_ENTRY : champsim::program_ordered<LSQ_ENTRY> {
 
   std::array<uint8_t, 2> asid = {std::numeric_limits<uint8_t>::max(), std::numeric_limits<uint8_t>::max()};
   bool fetch_issued = false;
-  // This load belongs to a read-modify-write: the same instruction also
-  // stores to this address. It is issued as an RFO (B3 v3 step 1).
   bool rmw = false;
 
   uint64_t producer_id = std::numeric_limits<uint64_t>::max();
@@ -148,7 +146,6 @@ public:
   CacheBus L1I_bus, L1D_bus;
   champsim::modules::cache_module* l1i;
 
-  // F-C (lock_fix_design_2026-11-12.md): the acquire at the dispatch head has issued its lock-word request
   bool lock_word_asked = false;
 
   void initialize() final;

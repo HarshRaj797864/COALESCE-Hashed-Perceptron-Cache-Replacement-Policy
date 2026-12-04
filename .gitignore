@@ -1,36 +1,15 @@
-AIM.md
-ARCHITECTURE.md
-latex/*
-!latex/hip/
-latex/hip/*.pdf
-latex/hip/*.aux
-latex/hip/*.log
-latex/hip/*.out
-
-# Ignore heavy simulator files
-simulator/traces/
+# build outputs and dependencies
 simulator/bin/
 simulator/vcpkg/
 simulator/vcpkg_installed/
-simulator/archive_logs/
-simulator/tracer/pin/*.tar.gz
-# PIN kit tarball staged at repo root for scp to server
-pin-external-*.tar.gz
-*:Zone.Identifier
-latex/hip/*.fdb_latexmk
-latex/hip/*.fls
-latex/hip/*.synctex.gz
 
-# Internal planning / strategy docs (kept local, not for public artifact)
-docs/
-CLAUDE.md
-reports/
-coalesce_paper/
-simulator/results/regime2_shared_vmem/water/
-simulator/results/regime2_shared_vmem/barnes_large/
-
-# Result logs (bulky; contain withheld data; reproducible from configs+traces)
+# traces and results (large; not distributed)
+simulator/traces/
 simulator/results/
 
-# Python bytecode from analysis helpers
-scripts/__pycache__/
+# Pin kit
+pin-external-*.tar.gz
+simulator/tracer/pin/*.tar.gz
+
+__pycache__/
+*:Zone.Identifier

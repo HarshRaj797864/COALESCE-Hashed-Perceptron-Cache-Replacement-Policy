@@ -45,8 +45,6 @@ VirtualMemory::VirtualMemory(champsim::modules::ModuleBuilder builder)
   if (required_bits > champsim::data::bits{champsim::lg2(dram->size().count())}) {
     fmt::print("[VMEM] WARNING: physical memory size is smaller than virtual memory size.\n"); // LCOV_EXCL_LINE
   }
-  // COALESCE: register the cores that share an address space. An empty list is
-  // a no-op, so stock behaviour is unchanged.
   set_shared_cpus(builder.get_parameter<std::vector<uint32_t>>("vmem_shared_cpus"));
 
   populate_pages();
@@ -105,9 +103,6 @@ std::size_t VirtualMemory::available_ppages() const { return (ppage_free_list.si
 
 std::pair<champsim::page_number, champsim::chrono::clock::duration> VirtualMemory::va_to_pa(uint32_t cpu_num, champsim::page_number vaddr)
 {
-  // COALESCE: resolve this core to its effective ASID. Cores absent from
-  // cpu_to_shared_asid keep cpu_num, which is stock isolated behaviour; cores
-  // registered by set_shared_cpus() use SHARED_ASID and therefore alias.
   uint32_t asid = cpu_num;
   if (auto it = cpu_to_shared_asid.find(cpu_num); it != cpu_to_shared_asid.end()) {
     asid = it->second;
@@ -120,11 +115,10 @@ std::pair<champsim::page_number, champsim::chrono::clock::duration> VirtualMemor
     ppage_pop();
   }
 
-  // COALESCE: alias accounting, meaningful only for shared accesses.
   if (asid == SHARED_ASID) {
     auto [first_it, first_inserted] = shared_first_allocator.try_emplace(champsim::page_number{vaddr}, cpu_num);
     if (!first_inserted && first_it->second != cpu_num) {
-      ++aliased_fills; // a different core had already mapped this shared vpage
+      ++aliased_fills;
     }
   }
 

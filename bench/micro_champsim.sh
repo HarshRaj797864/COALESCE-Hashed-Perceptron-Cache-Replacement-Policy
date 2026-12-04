@@ -1,25 +1,11 @@
 #!/usr/bin/env bash
-# The ChampSim half of the micro test (bench/policy_sanity/micro_design_2026-10-17.md),
-# on the laptop: trace coherence_micro with Pin, cut the traces at the start
-# marks, run ChampSim at levels 0 and 2 on the small hierarchy, and count the
-# coherence events on the test lines from the per-request event log.
-#
-#   PIN_ROOT=... bench/micro_champsim.sh [CASES]     # ~1 h on 12 cores; ~10 GB of temporary traces
-#
-# Output: $OUT/summary.txt (default simulator/results/micro_champsim/).
-#
-# Q16 (breadth_bc_design_2026-11-10.md, amendment 5): NT=16 ACT0=12 LEVELS="0 1 2"
-# builds the program at sixteen threads (the roles on threads 12-15) and runs
-# ChampSim at 16 cores. The defaults (NT 4, ACT0 0, levels 0 and 2) are the
-# harness as it was.
+# Traces a micro program with Pin (set PIN_ROOT, TRACER; MICRO_SRC picks the program) and runs it through ChampSim.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 PIN_ROOT="${PIN_ROOT:-$HOME/programming-playground/misc/pin-external-3.31-98869-gfa6f126a8-gcc-linux}"
 TRACER="${TRACER:?set TRACER to a champsim_tracer.so that knows -max_instr}"
 BIN="${BIN:-$ROOT/simulator/bin/champsim}"
 OUT="${OUT:-$ROOT/simulator/results/micro_champsim}"
-# MICRO_SRC=bench/mutex_micro.c CONTROL_CASE=mx_lock: the real-mutex companion
-# (sync_mutex_design_2026-10-19.md, Q2b); same markers, same counting.
 MICRO_SRC="${MICRO_SRC:-$ROOT/bench/coherence_micro.c}"
 CONTROL_CASE="${CONTROL_CASE:-pp_lock}"
 CASES="${1:-pp_lock pp_store pp_rmw readers upgrade ctl priv_E priv_S llc_out offchip}"
@@ -29,11 +15,6 @@ NT="${NT:-4}"; ACT0="${ACT0:-0}"; LEVELS="${LEVELS:-0 2}"
 mkdir -p "$OUT"
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 
-# KEEP_EVENTS=1 copies each run's per-request event log to $OUT/<case>_L<level>.events
-# (default: deleted after counting, as before).
-# MICRO_CFLAGS=-DBARRIER_STEPS TRACER_ARGS="-sync 1": the synchronised-replay
-# check (sync_replay_design_2026-10-18.md, Q2). STRIP_SYNC=1 then removes the
-# sync records after tracing: the control, replayed without them.
 NTF=(); [ "$NT" = 4 ] && [ "$ACT0" = 0 ] || NTF=(-DNT="$NT" -DACT0="$ACT0")
 gcc -O2 -pthread ${MICRO_CFLAGS:-} "${NTF[@]}" -o "$W/micro" "$MICRO_SRC" || exit 1
 TR=(); for ((k = 0; k < NT; k++)); do TR+=("t$k.champsimtrace"); done
@@ -65,7 +46,7 @@ import re, sys
 ev, out = sys.argv[1], open(sys.argv[2]).read()
 X = int(re.search(r'X (0x[0-9a-f]+)', out).group(1), 16) >> 6
 P = A = U = UA = G = G5 = G5U = 0
-PC = UC = G5C = G5UC = 0                   # Q16: the other cores those events found (popcount of the masks)
+PC = UC = G5C = G5UC = 0
 phys = set()
 for line in open(ev):
     p = line.split()
@@ -74,7 +55,7 @@ for line in open(ev):
     if not (X <= int(p[7], 16) < X + 64):
         continue
     phys.add(p[8])
-    g5 = len(p) > 12 and p[12] != '0'      # the gem5-rule view (b3_g5rule_design_2026-10-19.md), 13th field
+    g5 = len(p) > 12 and p[12] != '0'
     g5c = bin(int(p[12], 16)).count('1') if len(p) > 12 else 0
     if p[0] == 'G':
         G += 1; P += p[10] != '0'; A += p[11] != '0'; G5 += g5
@@ -82,11 +63,10 @@ for line in open(ev):
     else:
         U += p[10] != '0'; UA += p[11] != '0'; G5U += g5
         UC += bin(int(p[10], 16)).count('1'); G5UC += g5c
-# private copies invalidated on the X lines (I lines, written before the G or U that caused them)
 I = sum(1 for line in open(ev) if line.startswith('I ') and len(line.split()) > 8 and line.split()[8] in phys)
 print(f'xline ownership_requests {G} P {P} A {A} U {U} U_presence {UA} G5 {G5} G5U {G5U} P_cores {PC} U_cores {UC} G5_cores {G5C} G5U_cores {G5UC} invalidated {I}')
 PY
-      [ -n "${KEEP_EVENTS:-}" ] && cp "$d/ev$L.txt" "$OUT/${c}_L$L.events"   # q16_results_2026-11-13.md: the diagnosis keeps the log
+      [ -n "${KEEP_EVENTS:-}" ] && cp "$d/ev$L.txt" "$OUT/${c}_L$L.events"
       rm -f "$d/ev$L.txt" ) &
   done
   echo "$c traced, ChampSim started"

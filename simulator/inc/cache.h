@@ -73,7 +73,7 @@ class CACHE : public champsim::modules::cache_module
     bool skip_fill;
     bool is_translated;
     bool translate_issued = false;
-    bool coherence_waited = false; // C0: this request has served its invalidation wait
+    bool coherence_waited = false;
 
     uint8_t asid[2] = {std::numeric_limits<uint8_t>::max(), std::numeric_limits<uint8_t>::max()};
 
@@ -150,7 +150,7 @@ private:
   std::deque<tag_lookup_type> internal_PQ{};
   std::deque<tag_lookup_type> inflight_tag_check{};
   std::deque<tag_lookup_type> translation_stash{};
-  std::deque<tag_lookup_type> coherence_wait{}; // C0: requests waiting for their invalidations
+  std::deque<tag_lookup_type> coherence_wait{};
 
   std::vector<champsim::modules::prefetcher*> pref_module_pimpl;
   std::vector<champsim::modules::replacement*> repl_module_pimpl;
@@ -173,19 +173,18 @@ public:
   bool match_offset_bits;
   bool virtual_prefetch;
 
-  // B3 v2 sharer directory (sharer_directory.h): this cache's role in it.
-  int dir_cpu = -1;   // a tracked private data cache's core, else -1
-  int dir_level = -1; // 0 L1I, 1 L1D, 2 L2C
+  int dir_cpu = -1;
+  int dir_level = -1;
   bool dir_is_llc = false;
   uint64_t dir_line(champsim::address addr) const { return addr.slice_upper(OFFSET_BITS).to<uint64_t>(); }
   void dir_on_llc_request(const tag_lookup_type& pkt);
-  void dir_on_private_ownership_hit(const tag_lookup_type& pkt); // B3 v4, private_coherence 2
-  bool dir_ownership_wait(const tag_lookup_type& pkt) const;     // C0: must it wait for invalidations?
-  void dir_invalidate_line(uint64_t line);                       // B3 v4: another core took the line
+  void dir_on_private_ownership_hit(const tag_lookup_type& pkt);
+  bool dir_ownership_wait(const tag_lookup_type& pkt) const;
+  void dir_invalidate_line(uint64_t line);
   template <typename T>
-  void dir_log_event(char kind, const T& pkt, uint32_t protocol_others, uint32_t presence_others, uint32_t g5_others = 0, int g5_excl_others = -1) const; // diagnosis only; off by default
+  void dir_log_event(char kind, const T& pkt, uint32_t protocol_others, uint32_t presence_others, uint32_t g5_others = 0, int g5_excl_others = -1) const;
   void dir_selfcheck();
-  bool has_pending_writes() const; // synchronised replay: a store of this core not yet performed here
+  bool has_pending_writes() const;
   std::vector<access_type> pref_activate_mask;
 
   using stats_type = cache_stats;
@@ -236,8 +235,6 @@ public:
   [[nodiscard]] std::size_t num_sets() const { return NUM_SET; }
   [[nodiscard]] std::size_t num_ways() const { return NUM_WAY; }
 
-  // COALESCE: see cache_module::get_block. Bounds-checked because the
-  // replacement dispatch passes way == NUM_WAY on a miss.
   [[nodiscard]] const champsim::cache_block* get_block(long set, long way) const override
   {
     if (set < 0 || way < 0 || static_cast<std::size_t>(set) >= NUM_SET || static_cast<std::size_t>(way) >= NUM_WAY) {
@@ -302,14 +299,11 @@ public:
     for (const auto& sub : builder.get_submodules("replacement"))
       repl_module_pimpl.push_back(champsim::modules::replacement::create_instance(sub, static_cast<champsim::modules::cache_module*>(this)));
 
-    // B3 v2: register with the sharer directory by name (sharer_directory.h).
     std::tie(dir_cpu, dir_level) = champsim::coherence::private_cache_of(NAME);
     if (dir_cpu >= 0)
       champsim::coherence::dir_register_private_cache(static_cast<unsigned>(dir_cpu), static_cast<unsigned>(dir_level),
                                                       [this](uint64_t line) { this->dir_invalidate_line(line); });
     dir_is_llc = (NAME == "LLC");
-    // Synchronised replay (sync_replay.h): a release waits until its core's
-    // stores have been performed here.
     if (dir_cpu >= 0 && dir_level == 1)
       champsim::sync::register_l1d_pending(static_cast<unsigned>(dir_cpu), [this]() { return this->has_pending_writes(); });
   }

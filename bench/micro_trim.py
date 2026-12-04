@@ -1,20 +1,5 @@
 #!/usr/bin/env python3
-"""Find coherence_micro's markers in its Pin traces and cut the traces there.
-
-    micro_trim.py RUN_STDOUT TRACE_PREFIX OUTDIR [NT]
-
-RUN_STDOUT    the program's own output under Pin (it prints the marker addresses)
-TRACE_PREFIX  the tracer's -o prefix: TRACE_PREFIX{0..NT-1}.champsimtrace
-NT            the program's threads (default 4; Q16: 16)
-OUTDIR        gets t{0..NT-1}.champsimtrace, each starting at its thread's store
-              to start_mark (so the four begin together, as the threads leave
-              the start barrier together), and prints the instructions to
-              simulate: the latest end_mark position, plus a little.
-
-Pin numbers threads in order of creation: trace 0 is the main thread. The
-markers say which thread a trace is anyway: each thread stores to its own
-line of start_mark, and the line tells the thread.
-"""
+"""Cuts coherence_micro's Pin traces at its start markers. Usage: micro_trim.py RUN_STDOUT TRACE_PREFIX OUTDIR [NT]"""
 import re
 import sys
 
@@ -27,7 +12,6 @@ assert DT.itemsize == REC
 
 
 def first_store_in(path, lo, hi):
-    """(record index, line index) of the first record storing into [lo, hi), or (None, None); and the record count."""
     a = np.memmap(path, dtype=DT, mode='r')
     found = (None, None)
     step = 1 << 22
@@ -61,9 +45,6 @@ def main():
             sys.exit(f'{path}: end_mark missing or of another thread ({et} vs {st})')
         starts[st], ends[st], lens[st] = si, ei, n
         with open(f'{outdir}/t{st}.champsimtrace', 'wb') as f:
-            # Synchronised replay: a trace cut here starts with a fresh base
-            # record -- this thread's first release from here on; every
-            # earlier release of it was cut away and counts as done.
             sync = a['dm'][:, 1] == SYNC_MAGIC
             if sync.any():
                 tid = k

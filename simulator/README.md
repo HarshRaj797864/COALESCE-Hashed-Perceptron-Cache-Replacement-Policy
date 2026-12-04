@@ -26,11 +26,11 @@ vcpkg/vcpkg install
 
 # Compile
 
-ChampSim takes a JSON configuration script. Examine `champsim_config.json` for a fully-specified example. All options described in this file are optional and will be replaced with defaults if not specified. The configuration scrip can also be run without input, in which case an empty file is assumed.
+ChampSim is a single binary; the configuration is read at run time. Build it with:
 ```
-$ ./config.sh <configuration file>
-$ make
+$ make -j$(nproc)
 ```
+The binary is placed at `bin/champsim`. `scripts/make_config.py` writes a configuration file (policy, cores, shared or private memory, coherence options); `champsim_config.json` is a fully specified example.
 
 # Download DPC-3 trace
 
@@ -42,7 +42,7 @@ Storage for these traces is kindly provided by Daniel Jimenez (Texas A&M Univers
 
 Execute the binary directly.
 ```
-$ ./bin/champsim_btp_test --warmup-instructions 1000000 --simulation-instructions 10000000 traces/600.perlbench_s-210B.champsimtrace.xz
+$ bin/champsim --config cfg.json --warmup-instructions 1000000 --simulation-instructions 10000000 traces/600.perlbench_s-210B.champsimtrace.xz
 ```
 
 The number of warmup and simulation instructions given will be the number of instructions retired. Note that the statistics printed at the end of the simulation include only the simulation phase.
@@ -71,9 +71,8 @@ Add your prefetcher to the configuration file.
 Note that the example prefetcher is an L2 prefetcher. You might design a prefetcher for a different level.
 
 ```
-$ ./config.sh <configuration file>
 $ make
-$ bin/champsim --warmup_instructions 200000000 --simulation_instructions 500000000 traces/600.perlbench_s-210B.champsimtrace.xz
+$ bin/champsim --config my_config.json --warmup-instructions 200000000 --simulation-instructions 500000000 traces/600.perlbench_s-210B.champsimtrace.xz
 ```
 
 # How to create traces

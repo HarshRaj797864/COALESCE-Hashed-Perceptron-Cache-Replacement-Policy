@@ -1,9 +1,4 @@
-// Hawkeye -- implementation. See hawkeye.h for provenance, the list of defects
-// this rewrite corrects, and the deliberate adaptations to this simulator.
-//
-// Function names below mirror the CRC2 artifact so the two can be read side by
-// side: GetVictimInSet -> find_victim, UpdateReplacementState -> handle_access.
-
+// Hawkeye (Jain and Lin, ISCA 2016), ported from the authors' CRC2 artifact.
 #include "hawkeye.h"
 
 #include <algorithm>
@@ -23,12 +18,9 @@ int ilog2(long x)
   return r;
 }
 
-// helper_function.h, verbatim. Note this is a 32-round CRC; Mockingjay's
-// artifact uses a 3-round variant of the same polynomial. They are not
-// interchangeable.
 uint64_t CRC(uint64_t address)
 {
-  unsigned long long crcPolynomial = 3988292384ULL; // 0xEDB88320
+  unsigned long long crcPolynomial = 3988292384ULL;
   unsigned long long result = address;
   for (unsigned int i = 0; i < 32; i++) {
     if ((result & 1) == 1)
@@ -43,17 +35,11 @@ uint64_t bitmask(int l) { return (l == 64) ? ~0ULL : ((1ULL << l) - 1ULL); }
 uint64_t bits(uint64_t x, int i, int l) { return (x >> i) & bitmask(l); }
 
 constexpr int LOG2_BLOCK = 6;
-} // namespace
+}
 
-// ---------------------------------------------------------------------------
-// Hawkeye predictor -- hawkeye_predictor.h
-// ---------------------------------------------------------------------------
 
 bool hawkeye::Predictor::get_prediction(uint64_t pc) const
 {
-  // The artifact returns cache-friendly when the entry is absent, and absent
-  // entries initialise to (MAX_PCMAP+1)/2, which is itself cache-friendly. A
-  // vector pre-filled with that value is therefore exactly equivalent.
   return counters.at(CRC(pc) % PCMAP_SIZE) >= ((MAX_PCMAP + 1) / 2);
 }
 
@@ -73,9 +59,6 @@ void hawkeye::Predictor::decrease(uint64_t pc)
     c--;
 }
 
-// ---------------------------------------------------------------------------
-// OPTgen -- optgen.h
-// ---------------------------------------------------------------------------
 
 bool hawkeye::OPTgen::is_cache(uint64_t val, uint64_t endVal)
 {
@@ -100,9 +83,6 @@ bool hawkeye::OPTgen::is_cache(uint64_t val, uint64_t endVal)
   return cache;
 }
 
-// ---------------------------------------------------------------------------
-// construction -- InitReplacementState
-// ---------------------------------------------------------------------------
 
 champsim::modules::replacement::register_module<hawkeye> hawkeye_register("hawkeye");
 
@@ -117,7 +97,6 @@ hawkeye::hawkeye(champsim::modules::ModuleBuilder builder)
   prefetching_line.assign(static_cast<std::size_t>(NUM_SET * NUM_WAY), 0);
   set_timer.assign(static_cast<std::size_t>(NUM_SET), 0);
 
-  // Disclosed constant: capacity is NUM_WAY - 2, per the artifact.
   optgen_occup_vector.resize(static_cast<std::size_t>(NUM_SET));
   for (auto& og : optgen_occup_vector)
     og.init(static_cast<uint64_t>(NUM_WAY) - 2);
@@ -125,36 +104,13 @@ hawkeye::hawkeye(champsim::modules::ModuleBuilder builder)
   cache_history_sampler.clear();
   cache_history_sampler.resize(SAMPLER_SETS);
 
-  // A single predictor pair shared across all cores, per CRC2 paper section
-  // 4.1: "Hawkeye uses a single occupancy vector and a single predictor to
-  // reconstruct and learn OPT's solution for the interleaved access stream."
   predictor_demand.init();
   predictor_prefetch.init();
 }
 
-// Sampled sets, selected by the artifact's bit-match rather than a stride.
-//
-// NOT "64 sampled sets", as this comment and the artifact's own ("sample 64
-// sets for each core") both used to say. The two 6-bit fields compared are
-// bits [0,6) and [log2(sets)-6, log2(sets)). At 2048 sets the second starts at
-// bit 5, so they OVERLAP at bit 5 and the formula admits only 32 sets. With no
-// overlap it admits sets/64. Counted exactly, with the artifact's formula:
-//
-//     2048 sets ->  32     8192 ->  128     16384 -> 256     32768 -> 512
-//
-// This reproduces the artifact's BEHAVIOUR faithfully -- the reference itself
-// samples 32 sets at its own 2048-set default (hawkeye_algorithm.cc:43, commit
-// f960a5d355f0) -- so it is deliberately left unchanged. What it does mean:
-// Hawkeye's training rate differs 16x between our 2 MB-fixed and 16c-scaled
-// geometries, and at 2 MB fixed the same 32 sets serve every core count.
-// See bench/policy_sanity/hawkeye_verification_2026-09-23.md.
 bool hawkeye::is_sampled_set(long set) const
 {
   const uint64_t s = static_cast<uint64_t>(set);
-  // The artifact hardcodes a 2048-set LLC, so its `log2(LLC_SETS) - 6` is
-  // always positive. Guard it: a cache with fewer than 64 sets would shift by
-  // a negative amount, which is undefined behaviour. Clamping to 0 makes every
-  // set sampled, which is the sensible degenerate case for a cache that small.
   const int shift = std::max(0, LOG2_LLC_SET - 6);
   return bits(s, 0, 6) == bits(s, shift, 6);
 }
@@ -167,24 +123,17 @@ void hawkeye::update_cache_history(std::size_t sample_set, uint32_t currentVal)
   }
 }
 
-// ---------------------------------------------------------------------------
-// find_victim -- GetVictimInSet
-// ---------------------------------------------------------------------------
 
-long hawkeye::find_victim(uint32_t /*triggering_cpu*/, uint64_t /*instr_id*/, long set, const champsim::cache_block* /*current_set*/, champsim::address /*ip*/,
-                          champsim::address /*full_addr*/, access_type /*type*/)
+long hawkeye::find_victim(uint32_t , uint64_t , long set, const champsim::cache_block* , champsim::address ,
+                          champsim::address , access_type )
 {
   const std::size_t base = static_cast<std::size_t>(set * NUM_WAY);
 
-  // Any cache-averse line (RRIP == MAXRRIP) is the preferred victim.
   for (long way = 0; way < NUM_WAY; way++) {
     if (rrip.at(base + static_cast<std::size_t>(way)) == MAXRRIP)
       return way;
   }
 
-  // Otherwise evict the oldest cache-friendly line. Note `>=`, which takes the
-  // LAST maximum; the artifact does the same and it is not interchangeable
-  // with `>`.
   unsigned max_rrpv = 0;
   long victim = 0;
   for (long way = 0; way < NUM_WAY; way++) {
@@ -194,9 +143,6 @@ long hawkeye::find_victim(uint32_t /*triggering_cpu*/, uint64_t /*instr_id*/, lo
     }
   }
 
-  // Detrain the load instruction that brought in the evicted line. CRC2 paper
-  // section 2.3 -- this is part of the algorithm, not an implementation
-  // detail, and the previous implementation omitted it entirely.
   if (is_sampled_set(set)) {
     const std::size_t idx = base + static_cast<std::size_t>(victim);
     if (prefetching_line.at(idx))
@@ -209,36 +155,26 @@ long hawkeye::find_victim(uint32_t /*triggering_cpu*/, uint64_t /*instr_id*/, lo
   return victim;
 }
 
-// ---------------------------------------------------------------------------
-// hooks
-// ---------------------------------------------------------------------------
 
 void hawkeye::replacement_cache_fill(uint32_t triggering_cpu, long set, long way, champsim::address full_addr, champsim::address ip,
-                                     champsim::address /*victim_addr*/, access_type type)
+                                     champsim::address , access_type type)
 {
   stat_fills++;
   handle_access(triggering_cpu, set, way, full_addr, ip, type, false);
 }
 
 void hawkeye::update_replacement_state(uint32_t triggering_cpu, long set, long way, champsim::address full_addr, champsim::address ip,
-                                       champsim::address /*victim_addr*/, access_type type, bool hit)
+                                       champsim::address , access_type type, bool hit)
 {
-  // Misses reach us through replacement_cache_fill instead; here `way` is
-  // past-the-end and must not be used to index. Mirrors upstream lru.
   if (!hit)
     return;
   stat_hits++;
   handle_access(triggering_cpu, set, way, full_addr, ip, type, true);
 }
 
-// ---------------------------------------------------------------------------
-// handle_access -- UpdateReplacementState
-// ---------------------------------------------------------------------------
 
-void hawkeye::handle_access(uint32_t /*triggering_cpu*/, long set, long way, champsim::address full_addr, champsim::address ip, access_type type, bool hit)
+void hawkeye::handle_access(uint32_t , long set, long way, champsim::address full_addr, champsim::address ip, access_type type, bool hit)
 {
-  // access_type::WRITE is ChampSim's writeback, the artifact's WRITEBACK:
-  // ignored outright, RRIP left untouched.
   if (type == access_type::WRITE)
     return;
 
@@ -264,8 +200,6 @@ void hawkeye::handle_access(uint32_t /*triggering_cpu*/, long set, long way, cha
     auto& og = optgen_occup_vector.at(static_cast<std::size_t>(set));
 
     if ((type != access_type::PREFETCH) && found != hist_set.end()) {
-      // Demand re-reference: ask OPTgen whether OPT would have kept the line
-      // over this usage interval, and train the PC that last touched it.
       HISTORY& h = found->second;
 
       uint64_t current_time = set_timer.at(static_cast<std::size_t>(set));
@@ -290,8 +224,6 @@ void hawkeye::handle_access(uint32_t /*triggering_cpu*/, long set, long way, cha
       update_cache_history(sample_set, h.lru);
       h.prefetching = false;
     } else if (found == hist_set.end()) {
-      // First time this address is seen in the sampler. Evict the sampler's
-      // LRU entry if the set is full.
       if (hist_set.size() == SAMPLER_HIST) {
         uint64_t addr_val = 0;
         for (auto& e : hist_set) {
@@ -313,8 +245,6 @@ void hawkeye::handle_access(uint32_t /*triggering_cpu*/, long set, long way, cha
 
       update_cache_history(sample_set, static_cast<uint32_t>(SAMPLER_HIST - 1));
     } else {
-      // Prefetch re-reference. Only a short prefetch-to-prefetch interval is
-      // treated as a useful liveness interval; see CRC2 paper section 3.1.
       HISTORY& h = found->second;
       const uint64_t previousVal = h.previousVal % OPTGEN_SIZE;
 
@@ -337,7 +267,6 @@ void hawkeye::handle_access(uint32_t /*triggering_cpu*/, long set, long way, cha
     set_timer.at(static_cast<std::size_t>(set)) = (set_timer.at(static_cast<std::size_t>(set)) + 1) % TIMER_SIZE;
   }
 
-  // Insertion / promotion priority from the predictor.
   bool prediction = predictor_demand.get_prediction(PC);
   if (type == access_type::PREFETCH)
     prediction = predictor_prefetch.get_prediction(PC);
@@ -345,11 +274,8 @@ void hawkeye::handle_access(uint32_t /*triggering_cpu*/, long set, long way, cha
   sample_signature.at(line) = PC;
 
   if (!prediction) {
-    // Cache-averse: insert at MAXRRIP so it is the next victim.
     rrip.at(line) = MAXRRIP;
   } else {
-    // Cache-friendly: insert at 0. Age the other cache-friendly lines, but
-    // ONLY on a miss, and only while none has already saturated at MAXRRIP-1.
     rrip.at(line) = 0;
     if (!hit) {
       bool isMaxVal = false;

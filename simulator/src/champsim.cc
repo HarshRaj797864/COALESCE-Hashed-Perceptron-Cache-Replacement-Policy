@@ -38,16 +38,12 @@ std::chrono::seconds elapsed_time() { return std::chrono::duration_cast<std::chr
 
 namespace
 {
-// Synchronised replay (sync_replay.h): each trace's first record, read before
-// the first cycle so every thread's base is known before any core asks
-// whether a release has happened. A base record is consumed there; anything
-// else is kept here and given to its core first.
 std::vector<std::optional<ooo_model_instr>>& primed()
 {
   static std::vector<std::optional<ooo_model_instr>> p;
   return p;
 }
-} // namespace
+}
 
 namespace champsim
 {
@@ -75,7 +71,7 @@ long do_cycle(std::vector<std::reference_wrapper<champsim::operable>> operables,
     }
     for (; !trace.eof() && pkt_count > 0; --pkt_count) {
       auto instr = trace();
-      while (instr.sync_base && !trace.eof()) { // a base met again (a reopened trace): it only sets the base
+      while (instr.sync_base && !trace.eof()) {
         champsim::sync::set_base(instr.sync_release);
         instr = trace();
       }
@@ -115,17 +111,13 @@ phase_stats do_phase(const phase_info& phase, modules::environment_module& env, 
   //                                   die | critical | warning
   std::vector<double> livelock_threshold{0.01, 0.02, 0.05};
   std::vector<uint64_t> livelock_instr(std::size(cores), 0);
-  // Synchronised replay: a core held at a sync record that retires nothing for
-  // this many periods in a row is deadlocked (sync_mutex_design_2026-10-19.md).
-  // A whole-machine deadlock is caught below by DEADLOCK_CYCLE; this catches
-  // one where other cores keep running.
   constexpr int SYNC_DEADLOCK_PERIODS = 30;
   std::vector<int> sync_stuck(std::size(cores), 0);
 
   // Perform phase
   int stalled_cycle{0};
   std::vector<bool> phase_complete(std::size(cores), false);
-  const bool lead_on = champsim::sync::lead_limit() != 0; // K2 step 3 (sync_replay.h): a diagnostic, off by default
+  const bool lead_on = champsim::sync::lead_limit() != 0;
   if (lead_on)
     for (champsim::modules::core_module& cpu : cores)
       champsim::sync::set_done(static_cast<unsigned>(cpu.get_cpu_num()), false);
@@ -146,8 +138,6 @@ phase_stats do_phase(const phase_info& phase, modules::environment_module& env, 
     if (livelock_timer >= livelock_period) {
       // for each cpu
       for (champsim::modules::core_module& cpu : cores) {
-        // A core held at a sync record for most of the period is waiting
-        // for another core, as the program would; it is not livelocked.
         const bool sync_waiting = champsim::sync::take_stall_cycles(static_cast<unsigned>(cpu.get_cpu_num())) * 2 >= livelock_period;
         auto& stuck = sync_stuck.at(cpu.get_cpu_num());
         stuck = (sync_waiting && cpu.sim_instr() == livelock_instr[cpu.get_cpu_num()]) ? stuck + 1 : 0;
@@ -251,7 +241,6 @@ std::vector<phase_stats> main(modules::environment_module& env, std::vector<phas
     op.initialize();
   }
 
-  // Synchronised replay: read every trace's first record now (see primed()).
   primed().assign(std::size(traces), std::nullopt);
   for (std::size_t t = 0; t < std::size(traces); ++t) {
     if (traces[t].eof())
